@@ -1,0 +1,60 @@
+name: CI/CD
+
+# ─────────────────────────────────────────────────────────────────────────────
+# rate-limiter — Pattern A fallback receiver example.
+#
+# This service participates in TWO deploy patterns:
+#
+# Pattern B (normal path):
+#   Triggered by the Platform Services Stack orchestrator at
+#   deployments/.github/workflows/deploy-platform-services-stack.yml
+#   as part of the planned wave sequence.
+#
+# Pattern A (fallback / hotfix path):
+#   Triggered directly via repository_dispatch when feature-flag-service
+#   is redeployed independently (e.g. a flag value change that doesn't
+#   warrant a full platform stack run). The orchestrator fires this event
+#   from its summary job after a successful feature-flag-service deploy.
+#
+# The two paths share the same deploy job — the trigger source doesn't change
+# what gets deployed, only how it gets initiated.
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  # ── Normal CI: PR checks and branch pushes ──────────────────────────────────
+  pull_request:
+    branches: [main]
+
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+  # ── Pattern A: triggered by feature-flag-service completing its deploy ──────
+  repository_dispatch:
+    types:
+      - feature-flags-deployed # fired by deploy-platform-services-stack.yml
+      - platform-stack-complete # fired by full platform rollout
+
+jobs:
+  pipeline:
+    uses: gha-landing-zone/shared-actions/.github/workflows/reusable-rust-pipeline.yml@v1
+    with:
+      service-name: rate-limiter
+      rust-toolchain: stable
+      cargo-args: --release --target x86_64-unknown-linux-musl
+      run-clippy: true
+      run-fmt: true
+      # Deploy on: main push, version tag, OR a repository_dispatch trigger.
+      # PR builds always skip deploy (enforced inside the reusable pipeline).
+      deploy-env: ${{ github.event.client_payload.environment || 'staging' }}
+      skip-deploy: ${{ github.event_name == 'pull_request' }}
+      ecs-cluster: >-
+        ${{
+          (github.event.client_payload.environment == 'production' ||
+           github.ref_type == 'tag')
+          && 'your-cluster-production'
+          || 'your-cluster-staging'
+        }}
+      ecs-container-name: limiter
+      ecs-task-definition: .aws/task-definition.json
+    secrets: inherit
